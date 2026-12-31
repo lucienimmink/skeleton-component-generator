@@ -100,6 +100,59 @@ The output of a custom `customElement` template is written as is, without format
 - nameRenderer - template to render the class name and custom element name. accepts &lt;name&gt; and &lt;tagName&gt;
 - slotRenderer - template to render a slot. accepts &lt;slots&gt;
 
+## Migrating from 1.x to 2.0.0
+
+The command line options, the `.ts` output and the use of Lit decorators have not changed. Components that you generated with 1.x keep working; you only need the steps below if they apply to you.
+
+### 1. Update Node.js
+
+Version 2.0.0 requires Node.js 22.12 or newer.
+
+### 2. Rename event methods
+
+The methods that dispatch events are now truly private, and the event name is converted to PascalCase.
+
+| Event           | 1.x                                   | 2.0.0                        |
+| --------------- | ------------------------------------- | ---------------------------- |
+| `Gift`          | `eventFunctionGift`                   | `#eventFunctionGift`         |
+| `gift`          | `eventFunctiongift`                   | `#eventFunctionGift`         |
+| `value-changed` | `eventFunctionvalue-changed` (broken) | `#eventFunctionValueChanged` |
+
+This matters if you override only one of the templates `eventsMembers` and `eventsRenderer`, because they have to use the same names:
+
+```diff
+- <button @click=${this.eventFunctionGift}>
++ <button @click=${this.#eventFunctionGift}>
+```
+
+If you override both templates, you can keep your own names.
+
+### 3. Check your custom templates
+
+- A relative `--templates` path is now resolved from the directory in which you run the command.
+- The output is no longer formatted with Prettier. Run your own formatter on the generated files if you need a specific style.
+- A template file that cannot be loaded, or that has no `render()` function, now stops the generator with an error. In 1.x it was silently replaced by the default.
+
+### 4. Check your use of `tslib`
+
+`tslib` is no longer a peer dependency. Install it yourself if your TypeScript configuration uses `importHelpers`.
+
+### 5. Regenerate your components (optional)
+
+Generating again overwrites existing files with the same name, so commit your own changes first. You then get these fixes:
+
+- CSS variables no longer refer to themselves, which made them invalid. The component reads the public variable through a private one: `--_text-color: var(--text-color, black)`. Use `var(--_text-color)` in your own styles, and keep setting `--text-color` from the outside.
+- Attributes with an array type and events with a dash in their name give valid code.
+- Text from the manifest is escaped.
+- Properties have a type annotation where TypeScript cannot infer the type.
+
+### Also new in 2.0.0
+
+- `lit` is the only dependency; `commander` and `prettier` are gone.
+- `--templates` works without overriding the `customElement` template.
+- Manifests with modules without declarations, components without a superclass or events without a type no longer crash the generator.
+- The output directory is created if it does not exist.
+
 ## Example
 
 ### CEM
