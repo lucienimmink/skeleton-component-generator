@@ -1,294 +1,408 @@
-import { styleText } from 'node:util';
+import { access } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
-const capitalizeFirstLetter = string => {
-  if (string === 'any') return 'Object';
-  return string.charAt(0).toUpperCase() + string.slice(1);
+/** Events that can be constructed in any browser without an extra import. */
+const PLATFORM_EVENTS = new Set([
+  'Event',
+  'CustomEvent',
+  'FocusEvent',
+  'InputEvent',
+  'KeyboardEvent',
+  'MouseEvent',
+  'PointerEvent',
+  'SubmitEvent',
+  'ToggleEvent',
+]);
+
+const DEFAULT_VALUES = {
+  String: "''",
+  Number: '0',
+  Boolean: 'false',
+  Array: '[]',
+  Object: 'null',
 };
 
-const getAttributesDefault = (type, value) => {
-  if (type === 'any') return null;
-  if (value && value !== 'undefined') {
-    try {
-      return value.toString();
-    } catch (e) {
-      console.error(e, value);
-      return null;
-    }
-  }
-  switch (type) {
-    case 'object':
-      return null;
-    case 'number':
-      return 0;
-    case 'string':
-    case 'String':
-      return "''";
-    case 'Array<any>':
-      return [];
-    case 'boolean':
-      return false;
-    default:
-      console.error(`what should the default be for ${type}?`);
-  }
-};
-
-const generateCustomTemplates = async TEMPLATESPATH => {
-  const templateParts = [
-    'customElement',
-    'classComment',
-    'cssPropertiesMembers',
-    'attributeMembers',
-    'eventsMembers',
-    'nameRenderer',
-    'descriptionRenderer',
-    'cssPropertiesRenderer',
-    'attributesRenderer',
-    'eventsRenderer',
-    'slotRenderer',
-  ];
-  const templates = {};
-  await Promise.all(
-    templateParts.map(async template => {
-      try {
-        const templateImport = await import(`${TEMPLATESPATH}/${template}.js`);
-        templates[template] = templateImport.render;
-      } catch (e) {
-        console.log(
-          `No template found for ${styleText('yellow', template)}, will use default instead`,
-        );
-        templates[template] = eval(template);
-      }
-    }),
+/** Removes shared indentation and surrounding blank lines, then indents. */
+const block = (text, level = 0) => {
+  const lines = text
+    .replace(/^(\s*\n)+/, '')
+    .trimEnd()
+    .split('\n');
+  const margin = Math.min(
+    ...lines.filter(line => line.trim()).map(line => line.search(/\S/)),
   );
-  return templates;
+  return lines
+    .map(line => (line.trim() ? '  '.repeat(level) + line.slice(margin) : ''))
+    .join('\n');
 };
 
-export const templateRenderer = async (declaration, TEMPLATESPATH) => {
-  if (!TEMPLATESPATH) return litClassRenderer(declaration);
-  console.log(`Using ${styleText('cyan', TEMPLATESPATH)} as templates`);
-  const templates = await generateCustomTemplates(TEMPLATESPATH);
-  return templates.customElement(declaration, templates);
+/** Joins the parts that have content, separated by a blank line. */
+const joinBlocks = (parts, level) =>
+  parts
+    .filter(part => part?.trim())
+    .map(part => block(part, level))
+    .join('\n\n');
+
+/** Makes text safe to place inside a template literal. */
+const escapeLiteral = text => String(text).replace(/\\|`|\$\{/g, '\\$&');
+
+/** Makes text safe to place inside an html`` template. */
+const escapeHtml = text =>
+  escapeLiteral(
+    String(text)
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;'),
+  );
+
+/** Makes text safe to place on one line of a JSDoc comment. */
+const escapeComment = text =>
+  String(text).replaceAll('*/', '*\\/').replace(/\s+/g, ' ').trim();
+
+const quote = text =>
+  `'${String(text).replace(/[\\']/g, '\\$&').replaceAll('\n', '\\n')}'`;
+
+const toPascalCase = name =>
+  name
+    .split(/[^\p{L}\p{N}_$]+/u)
+    .map(part => part.charAt(0).toUpperCase() + part.slice(1))
+    .join('');
+
+const toCamelCase = name => {
+  const pascal = toPascalCase(name);
+  return pascal.charAt(0).toLowerCase() + pascal.slice(1);
 };
 
-const litClassRenderer = ({
-  description,
-  name,
-  tagName,
-  cssProperties,
-  attributes,
-  events,
-  slots,
-}) => {
-  return `
-  import { html, css, LitElement } from 'lit';
-  import { customElement, property } from 'lit/decorators.js';
+const fieldNameOf = ({ fieldName, name }) => fieldName ?? toCamelCase(name);
 
-  ${classComment({ cssProperties, description, slots })}
-  
-  @customElement('${tagName}')
-  export class ${name} extends LitElement {
-      ${cssPropertiesMembers(cssProperties)}
-      ${attributeMembers(attributes)}
-      ${eventsMembers(events)}
-      render() {
-          return html\`
-          ${nameRenderer(name, tagName)}
-          ${descriptionRenderer(description)}
-          ${cssPropertiesRenderer(cssProperties)}
-          ${attributesRenderer(attributes)}
-          ${eventsRenderer(events)}
-          ${slotRenderer(slots)}
-          \`
-      }
+const eventMethodOf = ({ name }) => `#eventFunction${toPascalCase(name)}`;
+
+const cssValueOf = ({ name, default: value }) =>
+  value ? `var(${name}, ${value})` : `var(${name})`;
+
+const typeTextOf = attribute => attribute.type?.text ?? 'string';
+
+/** Maps a type from the manifest to the constructor Lit converts with. */
+const converterOf = attribute => {
+  const types = typeTextOf(attribute)
+    .split('|')
+    .map(type => type.trim())
+    .filter(type => type && type !== 'undefined' && type !== 'null');
+  const all = pattern => types.length > 0 && types.every(t => pattern.test(t));
+
+  if (all(/^(string|(['"`]).*\2)$/i)) return 'String';
+  if (all(/^(number|-?[\d.]+)$/i)) return 'Number';
+  if (all(/^(boolean|true|false)$/i)) return 'Boolean';
+  if (all(/^((readonly\s+)?.+\[\]|(Readonly)?Array(<.*>)?|\[.*\])$/)) {
+    return 'Array';
   }
+  return 'Object';
+};
+
+/** Returns the default from the manifest if it is a usable JS expression. */
+const defaultValueOf = attribute => {
+  const converter = converterOf(attribute);
+  const value = attribute.default?.toString().trim();
+
+  if (value === 'null') return value;
+  if (!value || value === 'undefined') {
+    return /\bundefined\b/.test(typeTextOf(attribute))
+      ? 'undefined'
+      : DEFAULT_VALUES[converter];
+  }
+  switch (converter) {
+    case 'String':
+      return /^(['"`]).*\1$/s.test(value) ? value : quote(value);
+    case 'Number':
+      return Number.isNaN(Number(value)) ? DEFAULT_VALUES.Number : value;
+    case 'Boolean':
+      return value === 'true' ? 'true' : 'false';
+    default:
+      return /^(\[|\{|new\s|['"`\d-]|true$|false$)/.test(value)
+        ? value
+        : DEFAULT_VALUES[converter];
+  }
+};
+
+/** Type names that are available in TypeScript without an import. */
+const GLOBAL_TYPES = new Set(
+  'any array boolean date false map null number object readonly readonlyarray record set string true undefined unknown'.split(
+    ' ',
+  ),
+);
+
+const FALLBACK_TYPES = {
+  String: 'string',
+  Number: 'number',
+  Boolean: 'boolean',
+  Array: 'unknown[]',
+  Object: 'unknown',
+};
+
+/**
+ * Returns the type annotation of a property, or nothing if TypeScript infers
+ * it. Types that would need an import are replaced by a general one.
+ */
+const annotationOf = (attribute, value) => {
+  const fallback = FALLBACK_TYPES[converterOf(attribute)];
+  const text = typeTextOf(attribute).trim();
+  if (text.toLowerCase() === fallback && value !== 'null') return '';
+
+  const names =
+    text.replace(/(['"`]).*?\1/g, '').match(/[\p{L}_$][\p{L}\p{N}_$]*/gu) ?? [];
+  const isGlobal =
+    !/[{}\n]/.test(text) &&
+    names.every(name => GLOBAL_TYPES.has(name.toLowerCase()));
+  const type = isGlobal && text ? text : fallback;
+  const acceptsNull = /\b(null|any|unknown)\b/.test(type);
+  return `: ${type}${value === 'null' && !acceptsNull ? ' | null' : ''}`;
+};
+
+const list = (title, items) => `
+<h2>${title}</h2>
+<ul>
+${items.map(item => block(item, 1)).join('\n')}
+</ul>
 `;
+
+const customElement = (declaration, templates) => {
+  const {
+    description,
+    name,
+    tagName,
+    cssProperties,
+    attributes,
+    events,
+    slots,
+  } = declaration;
+
+  const content = joinBlocks(
+    [
+      templates.nameRenderer(name, tagName),
+      templates.descriptionRenderer(description),
+      templates.cssPropertiesRenderer(cssProperties),
+      templates.attributesRenderer(attributes),
+      templates.eventsRenderer(events),
+      templates.slotRenderer(slots),
+    ],
+    3,
+  );
+
+  const members = joinBlocks(
+    [
+      templates.cssPropertiesMembers(cssProperties),
+      templates.attributeMembers(attributes),
+      templates.eventsMembers(events),
+      `render() {\n  return html\`\n${block(content, 2)}\n  \`;\n}`,
+    ],
+    1,
+  );
+
+  const comment = templates.classComment(declaration);
+  const imports = members.includes('css`')
+    ? 'css, html, LitElement'
+    : 'html, LitElement';
+  const decorators = [
+    ...(tagName ? ['customElement'] : []),
+    ...(members.includes('@property(') ? ['property'] : []),
+  ];
+
+  return `${[
+    `import { ${imports} } from 'lit';`,
+    ...(decorators.length
+      ? [`import { ${decorators.join(', ')} } from 'lit/decorators.js';`]
+      : []),
+    '',
+    ...(comment?.trim() ? [block(comment)] : []),
+    ...(tagName ? [`@customElement(${quote(tagName)})`] : []),
+    `export class ${name} extends LitElement {`,
+    members,
+    '}',
+  ].join('\n')}\n`;
 };
 
-const slotRenderer = slots => {
-  return `
-    ${
-      slots
-        ? `
-          <h2>Slots</h2>
-          <ul>
-          ${slots
-            .map(slot => {
-              return `<li>Slot ${slot.name} (${slot.description}):
-                  <slot name="${slot.name}"></slot>
-              </li>\n`;
-            })
-            .join('')}
-          </ul>  
-      `
-        : ``
-    }
-    `;
-};
-
-const eventsRenderer = events => {
-  return `
-    ${
-      events
-        ? `
-          <h2>Events</h2>
-          <ul>
-          ${events
-            .map(event => {
-              return `<li><button @click=\$\{this.eventFunction${event.name}\}>trigger ${event.name}</button></li>\n`;
-            })
-            .join('')}
-          </ul>  
-      `
-        : ``
-    }
-    `;
-};
-
-const attributesRenderer = attributes => {
-  return `
-    ${
-      attributes
-        ? `
-          <h2>Attributes</h2>
-          <ul>
-          ${attributes
-            .map(attribute => {
-              return `<li>${attribute.fieldName} = \$\{this.${attribute.fieldName}\}</li>\n`;
-            })
-            .join('')}
-          </ul>  
-      `
-        : ``
-    }
-    `;
-};
-
-const cssPropertiesRenderer = cssProperties => {
-  return `
-    ${
-      cssProperties
-        ? `
-          <h2>CSS variables</h2>
-          <ul>
-          ${cssProperties
-            .map(cssProperty => {
-              return `<li><span style="color: var(${cssProperty.name}, ${cssProperty.default})">current text-color: ${cssProperty.name} default value: ${cssProperty.default}</span></li>\n`;
-            })
-            .join('')}
-          </ul>  
-      `
-        : ``
-    }
-    `;
-};
-
-const descriptionRenderer = description => {
-  return `
-    ${description ? `<p>${description}</p>` : ``}
-    `;
-};
-
-const nameRenderer = (name, tagName) => {
-  return `
-    <h1>${name} - &lt;${tagName}&gt;&lt;/${tagName}&gt;</h1>
-    `;
-};
-
-const eventsMembers = events => {
-  return `
-    ${
-      events
-        ? `
-          ${events
-            .map(event => {
-              return `
-              /** Write function that dispatches the event ${event.name} */
-              private eventFunction${event.name}() {
-                  /** @type {${event.type.text}} ${event.description} */
-                  this.dispatchEvent(new ${event.type.text}('${event.name}'));
-              }
-                  `;
-            })
-            .join('')}    
-      `
-        : ``
-    }
-    `;
-};
-
-const attributeMembers = attributes => {
-  return `
-    ${
-      attributes
-        ? `
-          ${attributes
-            .map(attribute => {
-              return `/** ${attribute.description} */
-              @property({ type: ${capitalizeFirstLetter(
-                attribute.type?.text ?? 'String',
-              )}, attribute: '${attribute.name}'})
-              ${attribute.fieldName} = ${getAttributesDefault(attribute.type?.text ?? 'String', attribute.default)};
-                  `;
-            })
-            .join('')}    
-      `
-        : ``
-    }
-    `;
+const classComment = ({ description, slots, cssProperties, events }) => {
+  const tag = (label, name, text) =>
+    `@${label} ${name}${text ? ` - ${escapeComment(text)}` : ''}`;
+  const tags = [
+    ...(slots ?? []).map(slot => tag('slot', slot.name, slot.description)),
+    ...(cssProperties ?? []).map(property =>
+      tag(
+        'cssprop',
+        property.default
+          ? `[${property.name}=${escapeComment(property.default)}]`
+          : property.name,
+        property.description,
+      ),
+    ),
+    ...(events ?? []).map(event =>
+      tag(
+        'fires',
+        `{${escapeComment(event.type?.text ?? 'CustomEvent')}} ${event.name}`,
+        event.description,
+      ),
+    ),
+  ];
+  const lines = [
+    ...(description ? [escapeComment(description)] : []),
+    ...(description && tags.length ? [''] : []),
+    ...tags,
+  ];
+  if (!lines.length) return '';
+  return `/**\n${lines.map(line => ` * ${line}`.trimEnd()).join('\n')}\n */`;
 };
 
 const cssPropertiesMembers = cssProperties => {
-  return `
-    ${
-      cssProperties
-        ? `
-          static styles = css\`
-              h1, h2 {
-                  margin: 0;
-              }
-              ul {
-                  margin: 0;
-              }
-              :host {
-                  ${cssProperties
-                    .map(cssProperty => {
-                      return `${cssProperty.name}: var(${cssProperty.name}, ${cssProperty.default});\n`;
-                    })
-                    .join('')}
-              }
-          \`
-      `
-        : ``
-    }
-    `;
+  if (!cssProperties?.length) return '';
+  // A custom property that refers to itself is invalid, so the public property
+  // is read through a private one. This also keeps values set by ancestors.
+  return `static styles = css\`
+  :host {
+    display: block;
+${cssProperties
+  .map(
+    property =>
+      `    --_${property.name.replace(/^--/, '')}: ${escapeLiteral(cssValueOf(property))};`,
+  )
+  .join('\n')}
+  }
+
+  h1,
+  h2,
+  ul {
+    margin: 0;
+  }
+\`;`;
 };
 
-const classComment = ({ cssProperties, description, slots }) => {
-  return `
-    ${
-      cssProperties
-        ? `
+const attributeMembers = attributes =>
+  (attributes ?? [])
+    .map(attribute => {
+      const { name, description } = attribute;
+      const value = defaultValueOf(attribute);
+      return `${description ? `/** ${escapeComment(description)} */\n` : ''}@property({ type: ${converterOf(attribute)}, attribute: ${quote(name)} })
+${fieldNameOf(attribute)}${annotationOf(attribute, value)} = ${value};`;
+    })
+    .join('\n\n');
+
+const eventsMembers = events =>
+  (events ?? [])
+    .map(event => {
+      const type = event.type?.text?.replace(/<.*$/s, '').trim();
+      const constructor = PLATFORM_EVENTS.has(type) ? type : 'CustomEvent';
+      return `/** Dispatches the event ${escapeComment(event.name)}${event.description ? `: ${escapeComment(event.description)}` : ''} */
+${eventMethodOf(event)}() {
+  this.dispatchEvent(new ${constructor}(${quote(event.name)}));
+}`;
+    })
+    .join('\n\n');
+
+const nameRenderer = (name, tagName) =>
+  tagName
+    ? `<h1>${name} - &lt;${tagName}&gt;&lt;/${tagName}&gt;</h1>`
+    : `<h1>${name}</h1>`;
+
+const descriptionRenderer = description =>
+  description ? `<p>${escapeHtml(description)}</p>` : '';
+
+const cssPropertiesRenderer = cssProperties =>
+  cssProperties?.length
+    ? list(
+        'CSS variables',
+        cssProperties.map(
+          property => `<li>
+  <span style="color: ${escapeHtml(cssValueOf(property))}">
+    current text-color: ${property.name} default value: ${escapeHtml(property.default ?? 'none')}
+  </span>
+</li>`,
+        ),
+      )
+    : '';
+
+const attributesRenderer = attributes =>
+  attributes?.length
+    ? list(
+        'Attributes',
+        attributes.map(attribute => {
+          const fieldName = fieldNameOf(attribute);
+          return `<li>${fieldName} = \${this.${fieldName}}</li>`;
+        }),
+      )
+    : '';
+
+const eventsRenderer = events =>
+  events?.length
+    ? list(
+        'Events',
+        events.map(
+          event => `<li>
+  <button type="button" @click=\${this.${eventMethodOf(event)}}>
+    trigger ${escapeHtml(event.name)}
+  </button>
+</li>`,
+        ),
+      )
+    : '';
+
+const slotRenderer = slots =>
+  slots?.length
+    ? list(
+        'Slots',
+        slots.map(({ name, description }) => {
+          const label = `${name ? `Slot ${escapeHtml(name)}` : 'Default slot'}${description ? ` (${escapeHtml(description)})` : ''}`;
+          return `<li>
+  ${label}:
+  <slot${name ? ` name="${escapeHtml(name)}"` : ''}></slot>
+</li>`;
+        }),
+      )
+    : '';
+
+export const defaultTemplates = Object.freeze({
+  customElement,
+  classComment,
+  cssPropertiesMembers,
+  attributeMembers,
+  eventsMembers,
+  nameRenderer,
+  descriptionRenderer,
+  cssPropertiesRenderer,
+  attributesRenderer,
+  eventsRenderer,
+  slotRenderer,
+});
+
+const exists = path =>
+  access(path).then(
+    () => true,
+    () => false,
+  );
+
 /**
-${description ? `* ${description}\n*` : ``}
-${
-  slots
-    ? `
-${slots
-  .map(slot => {
-    return `* @slot ${slot.name} - ${slot.description}\n`;
-  })
-  .join('')}
-`
-    : ``
-}
-${cssProperties
-  .map(cssProperty => {
-    return `* @cssprop [${cssProperty.name}=${cssProperty.default}] - ${cssProperty.description}\n`;
-  })
-  .join('')}
-*/    
-      `
-        : ``
-    }
-    `;
+ * Loads the templates in the given directory, relative to the working
+ * directory. Templates that are not found there fall back to the default; a
+ * template that is found but cannot be used is an error.
+ */
+export const loadTemplates = async directory => {
+  if (!directory) return defaultTemplates;
+  if (!(await exists(directory))) {
+    throw new Error(`Templates directory not found at path ${directory}`);
+  }
+  const entries = await Promise.all(
+    Object.entries(defaultTemplates).map(async ([name, fallback]) => {
+      const path = resolve(directory, `${name}.js`);
+      if (!(await exists(path))) return [name, fallback];
+      const { render } = await import(pathToFileURL(path));
+      if (typeof render !== 'function') {
+        throw new Error(`Template ${path} does not export a render() function`);
+      }
+      return [name, render];
+    }),
+  );
+  return Object.fromEntries(entries);
 };
+
+export const renderComponent = (declaration, templates = defaultTemplates) =>
+  templates.customElement(declaration, templates);

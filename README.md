@@ -8,7 +8,9 @@
 npm install @addasoft/skeleton-component-generator
 ```
 
-Project has a dependency `prettier`.
+The generated components are written in TypeScript with Lit decorators. `lit` is their only dependency. Compile them with `experimentalDecorators: true` and `useDefineForClassFields: false`, as [Lit advises](https://lit.dev/docs/components/decorators/).
+
+The generator requires Node.js 22.12 or newer.
 
 ## Usage
 
@@ -16,7 +18,9 @@ Project has a dependency `prettier`.
 
 `skeleton-component-generator --cem=[path to cem] --gen=[path to output generated files]`.
 
-### Speficy custom templates
+Every custom element based on `lit` is written to `<class name>.ts` in the output directory. The directory is created if it does not exist; existing files with the same name are overwritten.
+
+### Specify custom templates
 
 Added in `1.1.0`. Ability to override the template(s) that are used to generate parts of the skeleton class. Use the parameter `--templates <path>` to point to a specific directory containing the overrides.
 If no override for a template is found in the given path the internal default will be used instead. Templates need to include a `render()` function that returns the output of the template. The `render()` function accepts parameters as defined in the `customElement` template. By default the parameter points to the object with the same name in CEM. So for example the `slots` template uses the `slots` object in CEM as the parameter.
@@ -51,47 +55,47 @@ If you override the `customElement` template (the root template) you need to inc
 #### Example
 
 ```javascript
-export const render = (
-  { description, name, tagName, cssProperties, attributes, events, slots },
-  { classComment, cssPropertiesMembers, attributeMembers, eventsMembers, nameRenderer, descriptionRenderer, cssPropertiesRenderer, attributesRenderer, eventsRenderer, slotRenderer },
-) => {
+export const render = (declaration, templates) => {
+  const { name, tagName, description, cssProperties, attributes, events, slots } =
+    declaration;
   return `
-    import { html, css, LitElement } from 'lit';
-    import { customElement, property } from 'lit/decorators.js';
+import { html, css, LitElement } from 'lit';
+import { customElement, property } from 'lit/decorators.js';
 
-    ${classComment({ cssProperties, description, slots })}
+${templates.classComment(declaration)}
+@customElement('${tagName}')
+export class ${name} extends LitElement {
+  ${templates.cssPropertiesMembers(cssProperties)}
+  ${templates.attributeMembers(attributes)}
+  ${templates.eventsMembers(events)}
 
-    @customElement('${tagName}')
-    export class ${name} extends LitElement {
-        ${cssPropertiesMembers(cssProperties)}
-        ${attributeMembers(attributes)}
-        ${eventsMembers(events)}
-
-        render() {
-          return html\`
-          ${nameRenderer(name, tagName)}
-          ${descriptionRenderer(description)}
-          ${cssPropertiesRenderer(cssProperties)}
-          ${attributesRenderer(attributes)}
-          ${eventsRenderer(events)}
-          ${slotRenderer(slots)}
-          \`
-      }
-    }
-  `;
+  render() {
+    return html\`
+      ${templates.nameRenderer(name, tagName)}
+      ${templates.descriptionRenderer(description)}
+      ${templates.cssPropertiesRenderer(cssProperties)}
+      ${templates.attributesRenderer(attributes)}
+      ${templates.eventsRenderer(events)}
+      ${templates.slotRenderer(slots)}
+    \`;
+  }
+}
+`;
 };
 ```
+
+The output of a custom `customElement` template is written as is, without formatting.
 
 ### Available templates
 
 - customElement - base template. accepts &lt;declaration&gt; and &lt;templates&gt;
-- attributeMembers - template to render the attributes as a list. accepts &lt;attributes&gt;
+- attributeMembers - template to create the reactive properties and their defaults. accepts &lt;attributes&gt;
 - attributesRenderer - template for showing the attributes. accepts &lt;attributes&gt;
 - classComment - template to render comments at the top of the class. accepts &lt;declaration&gt;
 - cssPropertiesMembers - template to render the CSS properties. accepts &lt;cssProperties&gt;
 - cssPropertiesRenderer - template to render the CSS properties as a list. accepts &lt;cssProperties&gt;
 - descriptionRenderer - template to render the description. accepts &lt;description&gt;
-- eventsMembers - template to create a function that triggers the event. accepts &lt;events&gt;
+- eventsMembers - template to create a private method, such as `#eventFunctionGift`, that triggers the event. Override it together with `eventsRenderer`, which calls these methods. accepts &lt;events&gt;
 - eventsRenderer - template to render buttons to trigger the event functions. accepts &lt;events&gt;
 - nameRenderer - template to render the class name and custom element name. accepts &lt;name&gt; and &lt;tagName&gt;
 - slotRenderer - template to render a slot. accepts &lt;slots&gt;
@@ -210,48 +214,45 @@ export const render = (
 ### Generated lit element
 
 ```typescript
-import { html, css, LitElement } from "lit"
-import { customElement, property } from "lit/decorators.js"
+import { css, html, LitElement } from 'lit';
+import { customElement, property } from 'lit/decorators.js';
 
 /**
-* Hello generated world! Click for a gift or a bomb
-*
-
-* @cssprop [--text-color=black] - Controls the text colour
-* @cssprop [--background-color=red] - Controls the background colour
-
-*/
-
-@customElement("hello-world")
+ * Hello generated world! Click for a gift or a bomb
+ *
+ * @cssprop [--text-color=black] - Controls the text colour
+ * @cssprop [--background-color=red] - Controls the background colour
+ * @fires {Event} Gift - gift - I'm bearing a gift
+ * @fires {Event} Bomb - bomb - This was a mistake...
+ */
+@customElement('hello-world')
 export class HelloWorld extends LitElement {
   static styles = css`
-    h1,
-    h2 {
-      margin: 0;
+    :host {
+      display: block;
+      --_text-color: var(--text-color, black);
+      --_background-color: var(--background-color, red);
     }
+
+    h1,
+    h2,
     ul {
       margin: 0;
     }
-    :host {
-      --text-color: var(--text-color, black);
-      --background-color: var(--background-color, red);
-    }
-  `
+  `;
 
   /** What type is the world today? */
-  @property({ type: String, attribute: "type" })
-  type = "wonderful"
+  @property({ type: String, attribute: 'type' })
+  type = "wonderful";
 
-  /** Write function that dispatches the event Gift */
-  private eventFunctionGift() {
-    /** @type {Event} gift - I'm bearing a gift */
-    this.dispatchEvent(new Event("Gift"))
+  /** Dispatches the event Gift: gift - I'm bearing a gift */
+  #eventFunctionGift() {
+    this.dispatchEvent(new Event('Gift'));
   }
 
-  /** Write function that dispatches the event Bomb */
-  private eventFunctionBomb() {
-    /** @type {Event} bomb - This was a mistake... */
-    this.dispatchEvent(new Event("Bomb"))
+  /** Dispatches the event Bomb: bomb - This was a mistake... */
+  #eventFunctionBomb() {
+    this.dispatchEvent(new Event('Bomb'));
   }
 
   render() {
@@ -263,14 +264,14 @@ export class HelloWorld extends LitElement {
       <h2>CSS variables</h2>
       <ul>
         <li>
-          <span style="color: var(--text-color, black)"
-            >current text-color: --text-color default value: black</span
-          >
+          <span style="color: var(--text-color, black)">
+            current text-color: --text-color default value: black
+          </span>
         </li>
         <li>
-          <span style="color: var(--background-color, red)"
-            >current text-color: --background-color default value: red</span
-          >
+          <span style="color: var(--background-color, red)">
+            current text-color: --background-color default value: red
+          </span>
         </li>
       </ul>
 
@@ -281,10 +282,18 @@ export class HelloWorld extends LitElement {
 
       <h2>Events</h2>
       <ul>
-        <li><button @click=${this.eventFunctionGift}>trigger Gift</button></li>
-        <li><button @click=${this.eventFunctionBomb}>trigger Bomb</button></li>
+        <li>
+          <button type="button" @click=${this.#eventFunctionGift}>
+            trigger Gift
+          </button>
+        </li>
+        <li>
+          <button type="button" @click=${this.#eventFunctionBomb}>
+            trigger Bomb
+          </button>
+        </li>
       </ul>
-    `
+    `;
   }
 }
 ```

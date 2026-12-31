@@ -12,7 +12,8 @@
   ],
   "scripts": {
     "format": "prettier \"**/*.js\" \"**/*.ts\" --write --ignore-path .gitignore",
-    "generate": "node index.js"
+    "generate": "node index.js",
+    "test": "node --test"
   },
   "bin": {
     "skeleton-component-generator": "index.js"
@@ -30,19 +31,15 @@
   "author": "Lucien Immink",
   "license": "MIT",
   "peerDependencies": {
-    "lit": "^3.1.4",
-    "tslib": "^2.6.3"
+    "lit": "^3.1.4"
   },
-  "volta": {
-    "node": "26.15.1"
+  "devDependencies": {
+    "prettier": "^3.10.3",
+    "typescript": "^7.1.2"
   },
   "packageManager": "pnpm@12.31.0",
   "engines": {
     "node": ">=22.12.0"
-  },
-  "dependencies": {
-    "commander": "^15.1.0",
-    "prettier": "^3.10.3"
   },
   "prettier": {
     "singleQuote": true,

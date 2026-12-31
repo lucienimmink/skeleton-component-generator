@@ -1,69 +1,88 @@
 #! /usr/bin/env node
 
-import * as fs from 'node:fs/promises';
-import { styleText } from 'node:util';
-import * as prettier from 'prettier';
-import { program } from 'commander';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { parseArgs, styleText } from 'node:util';
 
-import { templateRenderer } from './tools.js';
+import { loadTemplates, renderComponent } from './tools.js';
 
-program
-  .name('skeleton-component-generator')
-  .description(
-    'Create skeleton web components using Lit based on given Custom Elements Manifest.',
-  )
-  .option('--cem <path>', 'path to the custom elements manifest to use')
-  .option('--gen <path>', 'path to the output directory')
-  .option('--templates <path>', 'path to directory with custom templates');
+const HELP = `Usage: skeleton-component-generator [options]
 
-program.parse(process.argv);
+Create skeleton web components using Lit based on given Custom Elements Manifest.
 
-const options = program.opts();
+Options:
+  --cem <path>        path to the custom elements manifest to use
+  --gen <path>        path to the output directory
+  --templates <path>  path to directory with custom templates
+  -h, --help          display help for command`;
 
-const CEMPATH = options.cem ?? './test/custom-elements.json';
-const GENERATEDPATH = options.gen ?? './test';
-const TEMPLATESPATH = options.templates ?? null;
-
-try {
-  const isFile = await fs.access(CEMPATH);
-} catch (e) {
-  console.log(`CEM not found at path ${styleText('cyan', CEMPATH)}`);
-  process.exit(1);
-}
-
-console.log(
-  `Skeleton-component-generator. Input: ${styleText('cyan', CEMPATH)}; Output: ${styleText('green', GENERATEDPATH)}`,
-);
-
-const cemFile = await fs.readFile(CEMPATH, 'utf-8');
-const cem = JSON.parse(cemFile);
-
-const generateCustomElement = async declaration => {
-  const { name, superclass, tagName } = declaration;
-  if (superclass.package === 'lit') {
-    console.log(
-      `Generating class ${styleText('green', name)} with tag ${styleText('cyan', tagName)}, based on ${styleText('yellow', superclass.package)}`,
-    );
-    const contents = await prettier.format(
-      await templateRenderer(declaration, TEMPLATESPATH),
-      {
-        semi: false,
-        parser: 'typescript',
-      },
-    );
-    await fs.writeFile(`${GENERATEDPATH}/${name}.ts`, contents);
-  } else {
-    console.log(`Skipping ${name}, for now this only works with lit`);
+const readManifest = async path => {
+  let contents;
+  try {
+    contents = await readFile(path, 'utf-8');
+  } catch (cause) {
+    if (cause.code !== 'ENOENT') throw cause;
+    throw new Error(`CEM not found at path ${path}`, { cause });
+  }
+  try {
+    return JSON.parse(contents);
+  } catch (cause) {
+    throw new Error(`CEM at path ${path} is not valid JSON: ${cause.message}`, {
+      cause,
+    });
   }
 };
 
-cem?.modules.map(module => {
-  const declarations = module.declarations;
-  declarations.map(async declaration => {
-    const isCustomElement = declaration.customElement;
-    if (isCustomElement) {
-      const { name, contents } = generateCustomElement(declaration);
-      if (contents) await fs.writeFile(`${GENERATEDPATH}/${name}.ts`, contents);
-    }
+const main = async () => {
+  const { values } = parseArgs({
+    options: {
+      cem: { type: 'string', default: './test/custom-elements.json' },
+      gen: { type: 'string', default: './test' },
+      templates: { type: 'string' },
+      help: { type: 'boolean', short: 'h' },
+    },
   });
-});
+
+  if (values.help) {
+    console.log(HELP);
+    return;
+  }
+
+  console.log(
+    `Skeleton-component-generator. Input: ${styleText('cyan', values.cem)}; Output: ${styleText('green', values.gen)}`,
+  );
+
+  const manifest = await readManifest(values.cem);
+  const templates = await loadTemplates(values.templates);
+  const declarations = (manifest.modules ?? [])
+    .flatMap(module => module.declarations ?? [])
+    .filter(declaration => declaration.customElement);
+
+  await mkdir(values.gen, { recursive: true });
+
+  for (const declaration of declarations) {
+    const { name, superclass, tagName } = declaration;
+    if (superclass?.package !== 'lit') {
+      console.log(`Skipping ${name}, for now this only works with lit`);
+      continue;
+    }
+    // The name becomes both a class name and a file name.
+    if (!/^[\p{ID_Start}_$][\p{ID_Continue}$]*$/u.test(name)) {
+      throw new Error(`"${name}" is not a valid class name`);
+    }
+    console.log(
+      `Generating class ${styleText('green', name)} with tag ${styleText('cyan', tagName ?? 'none')}, based on ${styleText('yellow', superclass.package)}`,
+    );
+    await writeFile(
+      join(values.gen, `${name}.ts`),
+      renderComponent(declaration, templates),
+    );
+  }
+};
+
+try {
+  await main();
+} catch (error) {
+  console.error(styleText('red', error.message));
+  process.exitCode = 1;
+}
