@@ -6,7 +6,12 @@ import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
-import { loadTemplates, renderComponent } from './tools.js';
+import {
+  combineMembers,
+  libraries,
+  loadTemplates,
+  renderComponent,
+} from './tools.js';
 
 const run = promisify(execFile);
 const cli = join(import.meta.dirname, 'index.js');
@@ -129,7 +134,7 @@ test('uses custom templates next to the defaults', async () => {
   const templates = await loadTemplates(directory);
   const output = renderComponent(
     { ...component, description: 'Kept' },
-    templates,
+    { templates },
   );
   assert.match(output, /<h3>TestElement<\/h3>/);
   assert.match(output, /<p>Kept<\/p>/);
@@ -186,4 +191,139 @@ test('CLI fails on a missing manifest and on an unsafe class name', async () => 
     run(process.execPath, [cli, `--cem=${cem}`, `--gen=${directory}`]),
     { code: 1, stderr: /not a valid class name/ },
   );
+});
+
+const members = [
+  { kind: 'field', name: 'count', attribute: 'count', reflects: true },
+  { kind: 'field', name: 'open', attribute: 'is-open' },
+  { kind: 'field', name: '#count' },
+  { kind: 'field', name: 'items', type: { text: 'Item[]' } },
+  { kind: 'field', name: 'size', readonly: true, default: '4' },
+  { kind: 'field', name: '_busy', privacy: 'private' },
+  { kind: 'field', name: 'base', inheritedFrom: { name: 'Base' } },
+  { kind: 'field', name: 'version', static: true, default: "'1'" },
+  { kind: 'method', name: 'render' },
+  { kind: 'method', name: 'eventFunctionGift' },
+  { kind: 'method', name: 'reset' },
+  {
+    kind: 'method',
+    name: 'find',
+    parameters: [
+      { name: 'id', optional: true, type: { text: 'string' } },
+      { name: '{ deep }', type: { text: 'Options' } },
+      { name: 'rest', rest: true },
+    ],
+    return: { type: { text: 'Promise<Item>' } },
+  },
+];
+const withMembers = {
+  ...component,
+  attributes: [{ name: 'count', type: { text: 'number' }, default: '2' }],
+  events: [{ name: 'Gift' }],
+  members,
+};
+
+test('combines members with attributes and events', () => {
+  const combined = combineMembers(withMembers, libraries.lit);
+  const names = list => list.map(({ name }) => name);
+  assert.deepEqual(combined.attributes, [
+    {
+      reflects: true,
+      fieldName: 'count',
+      name: 'count',
+      type: { text: 'number' },
+      default: '2',
+    },
+    { fieldName: 'open', name: 'is-open' },
+  ]);
+  assert.deepEqual(names(combined.fields), [
+    'items',
+    'size',
+    '_busy',
+    'version',
+  ]);
+  assert.deepEqual(names(combined.methods), ['reset', 'find']);
+});
+
+test('generates members for lit', async () => {
+  const element = await instantiate({
+    ...withMembers,
+    tagName: 'test-members',
+  });
+  const { elementProperties, version } = element.constructor;
+  assert.equal(version, '1');
+  assert.equal(elementProperties.get('count').reflect, true);
+  assert.equal(elementProperties.get('items').attribute, false);
+  assert.equal(elementProperties.get('_busy').state, true);
+  assert.equal(elementProperties.has('size'), false);
+  assert.deepEqual([element.count, element.items, element.size], [2, [], '4']);
+  assert.equal(element.reset(), undefined);
+  assert.throws(() => element.find(), /find is not implemented/);
+});
+
+test('generates vanilla components without a library', async () => {
+  const cem = join(directory, 'vanilla.json');
+  const declarations = [
+    {
+      ...withMembers,
+      superclass: { name: 'HTMLElement' },
+      tagName: 'test-vanilla',
+    },
+  ];
+  await writeFile(cem, JSON.stringify({ modules: [{ declarations }] }));
+  await run(process.execPath, [
+    cli,
+    `--cem=${cem}`,
+    `--gen=${directory}`,
+    '--library=vanilla',
+  ]);
+  const path = join(directory, 'TestElement.js');
+  const output = await readFile(path, 'utf-8');
+  assert.doesNotMatch(output, /import /);
+  assert.match(output, /static observedAttributes = \['count', 'is-open'\];/);
+  assert.match(
+    output,
+    /customElements\.define\('test-vanilla', TestElement\);/,
+  );
+  await run(process.execPath, ['--check', path]);
+});
+
+test('generates Stencil components', () => {
+  const output = renderComponent(
+    {
+      ...withMembers,
+      tagName: 'test-stencil',
+      description: '{a} <b>',
+      members: [
+        ...members,
+        { kind: 'method', name: 'componentWillLoad' },
+        {
+          kind: 'method',
+          name: 'handle',
+          parameters: [{ name: 'event', type: { text: 'Event' } }],
+        },
+      ],
+    },
+    { library: libraries.stencil },
+  );
+  const expected = [
+    "tag: 'test-stencil',",
+    "@Prop({ attribute: 'count', reflect: true }) count = 2;",
+    '@Prop() items: unknown[] = [];',
+    '@State() private _busy',
+    "@Event({ eventName: 'Gift', bubbles: false, composed: false })",
+    'async reset(): Promise<void> {',
+    'async handle(event: globalThis.Event): Promise<void> {',
+    'onClick={() => this.giftEvent.emit()}',
+    '<p>&#123;a&#125; &lt;b&gt;</p>',
+  ];
+  for (const text of expected) assert.ok(output.includes(text), text);
+  assert.doesNotMatch(output, /componentWillLoad/);
+});
+
+test('CLI fails on an unknown library', async () => {
+  await assert.rejects(run(process.execPath, [cli, '--library=other']), {
+    code: 1,
+    stderr: /Unknown library other, use lit, stencil, vanilla/,
+  });
 });

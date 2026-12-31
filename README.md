@@ -1,6 +1,6 @@
 # @addasoft/skeleton-component-generator
 
-> Create skeleton web components using Lit based on given Custom Elements Manifest.
+> Create skeleton web components, with Lit, Stencil or without a library, based on given Custom Elements Manifest.
 
 ## Install
 
@@ -8,7 +8,7 @@
 npm install @addasoft/skeleton-component-generator
 ```
 
-The generated components are written in TypeScript with Lit decorators. `lit` is their only dependency. Compile them with `experimentalDecorators: true` and `useDefineForClassFields: false`, as [Lit advises](https://lit.dev/docs/components/decorators/).
+By default the generated components are written in TypeScript with Lit decorators. `lit` is their only dependency. Compile them with `experimentalDecorators: true` and `useDefineForClassFields: false`, as [Lit advises](https://lit.dev/docs/components/decorators/).
 
 The generator requires Node.js 22.12 or newer.
 
@@ -18,7 +18,30 @@ The generator requires Node.js 22.12 or newer.
 
 `skeleton-component-generator --cem=[path to cem] --gen=[path to output generated files]`.
 
-Every custom element based on `lit` is written to `<class name>.ts` in the output directory. The directory is created if it does not exist; existing files with the same name are overwritten.
+Every custom element is written to its own file, named after the class, in the output directory. The directory is created if it does not exist; existing files with the same name are overwritten.
+
+### Choose a library
+
+Use `--library=<name>` to choose what is generated.
+
+| Library         | Output                                                    | Generated for                                        |
+| --------------- | --------------------------------------------------------- | ---------------------------------------------------- |
+| `lit` (default) | `<class name>.ts`, with Lit decorators                    | custom elements with a superclass from package `lit` |
+| `stencil`       | `<class name>.tsx`, for a project with `@stencil/core`     | custom elements with a tag name                      |
+| `vanilla`       | `<class name>.js`, a standard module without dependencies | all custom elements                                  |
+
+With `stencil`, public methods are asynchronous and events are always a `CustomEvent`, because Stencil requires this. Stencil warns about event names that start with a capital letter.
+
+For any other library, provide your own `customElement` template, as described below.
+
+### Members
+
+The `members` in the manifest are combined with the attributes and events, so nothing is generated twice.
+
+- A field that belongs to an attribute completes that attribute, for example with its type, default or `reflects`. If both have a value, the attribute wins.
+- Other public fields become properties without an attribute. Private and protected fields become internal state.
+- Methods are generated with their parameters and comments, and a body for you to implement. A method that returns a value throws an error until you do.
+- Inherited members, lifecycle methods of the library and methods that dispatch an event from the manifest are skipped.
 
 ### Specify custom templates
 
@@ -56,17 +79,28 @@ If you override the `customElement` template (the root template) you need to inc
 
 ```javascript
 export const render = (declaration, templates) => {
-  const { name, tagName, description, cssProperties, attributes, events, slots } =
-    declaration;
+  const {
+    name,
+    tagName,
+    description,
+    cssProperties,
+    attributes,
+    fields,
+    methods,
+    events,
+    slots,
+  } = declaration;
   return `
 import { html, css, LitElement } from 'lit';
-import { customElement, property } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 
 ${templates.classComment(declaration)}
 @customElement('${tagName}')
 export class ${name} extends LitElement {
   ${templates.cssPropertiesMembers(cssProperties)}
   ${templates.attributeMembers(attributes)}
+  ${templates.fieldMembers(fields)}
+  ${templates.methodMembers(methods)}
   ${templates.eventsMembers(events)}
 
   render() {
@@ -75,6 +109,7 @@ export class ${name} extends LitElement {
       ${templates.descriptionRenderer(description)}
       ${templates.cssPropertiesRenderer(cssProperties)}
       ${templates.attributesRenderer(attributes)}
+      ${templates.fieldsRenderer(fields)}
       ${templates.eventsRenderer(events)}
       ${templates.slotRenderer(slots)}
     \`;
@@ -84,7 +119,7 @@ export class ${name} extends LitElement {
 };
 ```
 
-The output of a custom `customElement` template is written as is, without formatting.
+The output of a custom `customElement` template is written as is, without formatting. The declaration has the `fields` and `methods` that remain after combining the members. With `--library=vanilla`, the template must define the method `#renderValues()`, which the generated setters call.
 
 ### Available templates
 
@@ -97,6 +132,9 @@ The output of a custom `customElement` template is written as is, without format
 - descriptionRenderer - template to render the description. accepts &lt;description&gt;
 - eventsMembers - template to create a private method, such as `#eventFunctionGift`, that triggers the event. Override it together with `eventsRenderer`, which calls these methods. accepts &lt;events&gt;
 - eventsRenderer - template to render buttons to trigger the event functions. accepts &lt;events&gt;
+- fieldMembers - template to create the fields that do not belong to an attribute. accepts &lt;fields&gt;
+- fieldsRenderer - template for showing the public fields. accepts &lt;fields&gt;
+- methodMembers - template to create the methods. accepts &lt;methods&gt;
 - nameRenderer - template to render the class name and custom element name. accepts &lt;name&gt; and &lt;tagName&gt;
 - slotRenderer - template to render a slot. accepts &lt;slots&gt;
 
